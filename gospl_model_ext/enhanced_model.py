@@ -22,6 +22,23 @@ class EnhancedModel(Model):
     similar to how DataDrivenTectonics extends Tectonics.
     """
 
+    def _drop_stale_hill_operator(self, dt):
+        """
+        Drop GoSPL's cached linear hillslope operator when dt changes.
+
+        GoSPL (2026.7.14 and main) builds (I - Cd*dt*L) once in _hillSlope()
+        and rebuilds it only when the coastline moves, so a later call with
+        another dt would diffuse for the length of the first. Setting
+        _hillMat to None makes GoSPL rebuild it with the current dt.
+
+        :param dt: time step of the coming hillslope solve
+        """
+        hill = getattr(self, '_hillMat', None)
+        if hill is not None and dt != getattr(self, '_hill_dt', None):
+            hill.destroy()
+            self._hillMat = None
+        self._hill_dt = dt
+
     def run_one_step(self, dt):
         """
         Run goSPL processes for one time step of duration dt.
@@ -53,6 +70,7 @@ class EnhancedModel(Model):
             raise ValueError(f"Model dt appears to be corrupted before step: {original_dt}")
             
         # Only temporarily modify dt if necessary
+        self._drop_stale_hill_operator(dt)
         dt_was_modified = False
         if dt != original_dt:
             self.dt = dt
@@ -175,6 +193,7 @@ class EnhancedModel(Model):
         try:
             # Use the coupling interval as GoSPL's timestep so runProcesses()
             # takes exactly one step of length dt (one GoSPL step per coupling event).
+            self._drop_stale_hill_operator(dt)
             self.dt   = dt
             self.tEnd = self.tNow + dt
 
