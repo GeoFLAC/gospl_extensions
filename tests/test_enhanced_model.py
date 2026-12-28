@@ -333,3 +333,63 @@ if __name__ == "__main__":
                     failed += 1
             
             print(f"\nResults: {passed} passed, {failed} failed")
+
+
+class _MockMat:
+    def __init__(self, dt):
+        self.dt = dt
+        self.destroyed = False
+
+    def destroy(self):
+        self.destroyed = True
+
+
+class HillCachingModel(MockModel):
+    """Mimics GoSPL's _hillSlope(): builds _hillMat once and keeps it."""
+
+    def runProcesses(self, *args, **kwargs):
+        if getattr(self, '_hillMat', None) is None:
+            self._hillMat = _MockMat(self.dt)
+        self.used_dt = self._hillMat.dt
+        super().runProcesses(*args, **kwargs)
+
+
+@pytest.fixture
+def mock_gospl_hill():
+    mock_gospl = Mock()
+    mock_model = Mock()
+    mock_model.Model = HillCachingModel
+    mock_gospl.model = mock_model
+    with patch.dict('sys.modules', {'gospl': mock_gospl, 'gospl.model': mock_model}):
+        sys.modules.pop('gospl_model_ext', None)
+        sys.modules.pop('gospl_model_ext.enhanced_model', None)
+        yield mock_gospl
+    sys.modules.pop('gospl_model_ext', None)
+    sys.modules.pop('gospl_model_ext.enhanced_model', None)
+
+
+def test_hillslope_operator_follows_dt(mock_gospl_hill):
+    """The cached hillslope operator is rebuilt when dt changes, and only then."""
+    from gospl_model_ext import EnhancedModel
+    model = EnhancedModel("test_config.yml")
+
+    model.runProcessesForDt(dt=1000.0)
+    first = model._hillMat
+    assert model.used_dt == 1000.0
+
+    model.runProcessesForDt(dt=1000.0)
+    assert model._hillMat is first and not first.destroyed
+
+    for dt in (100.0, 10.0, 1.0):
+        model.runProcessesForDt(dt=dt)
+        assert model.used_dt == dt
+    assert first.destroyed
+
+
+def test_hillslope_operator_built_before_first_call(mock_gospl_hill):
+    """An operator that exists before the first coupling call is not trusted."""
+    from gospl_model_ext import EnhancedModel
+    model = EnhancedModel("test_config.yml")
+    model._hillMat = _MockMat(model.dt)
+    model.runProcessesForDt(dt=50.0)
+    assert model.used_dt == 50.0
